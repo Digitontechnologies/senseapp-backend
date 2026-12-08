@@ -29,5 +29,7 @@ exports.env = {
     rateLimitWindowMs: Number(process.env.RATE_LIMIT_WINDOW_MS || 900000),
     rateLimitMax: Number(process.env.RATE_LIMIT_MAX || 300),
     publicFormRateLimitMax: Number(process.env.PUBLIC_FORM_RATE_LIMIT_MAX || 30),
+    razorpayKeyId: process.env.RAZORPAY_KEY_ID || '',
+    razorpayKeySecret: process.env.RAZORPAY_KEY_SECRET || '',
 };
 //# sourceMappingURL=env.js.map

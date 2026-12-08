@@ -191,26 +191,6 @@ router.patch('/:id/assign-trainer', (0, auth_1.authorize)(client_1.UserRole.ADMI
             });
             return s;
         });
-        const branding = await (0, emailService_1.getSystemBranding)();
-        await (0, emailService_1.sendEmailWithLog)({
-            to: student.registration.email,
-            subject: `Trainer Assigned: ${trainer.name} — ${student.course.name}`,
-            templateName: 'trainer_assignment_student',
-            referenceType: 'Student',
-            referenceId: student.id,
-            html: (0, emailService_1.renderEmailLayout)({
-                ...branding,
-                title: 'Your Internship Trainer & Google Meet Link',
-                bodyHtml: `
-          <p>Dear <strong>${student.registration.fullName}</strong>,</p>
-          <p>You have been assigned to a trainer for your <strong>${student.course.name}</strong> internship (Student ID: <strong>${student.studentCode}</strong>).</p>
-          <p><strong>Trainer Name:</strong> ${trainer.name}<br/>
-          <strong>Trainer Email:</strong> ${trainer.email}<br/>
-          <strong>Permanent Google Meet Link:</strong> <a href="${trainer.meetLink}">${trainer.meetLink}</a></p>
-          <p>Please bookmark this Google Meet link for your live 30-day online training sessions.</p>
-        `,
-            }),
-        });
         res.json({ success: true, student: updated });
     }
     catch (err) {

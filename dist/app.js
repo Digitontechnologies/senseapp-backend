@@ -26,12 +26,21 @@ const certificateRoutes_1 = __importDefault(require("./routes/certificateRoutes"
 const dashboardRoutes_1 = __importDefault(require("./routes/dashboardRoutes"));
 const reportRoutes_1 = __importDefault(require("./routes/reportRoutes"));
 const settingsRoutes_1 = __importDefault(require("./routes/settingsRoutes"));
+const razorpayRoutes_1 = __importDefault(require("./routes/razorpayRoutes"));
 function createApp() {
     storageService_1.storageService.init();
     const app = (0, express_1.default)();
     app.use((0, helmet_1.default)({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
     app.use((0, cors_1.default)({
-        origin: [env_1.env.frontendUrl, 'http://localhost:5173', 'http://localhost:5174', 'http://127.0.0.1:5173', 'http://127.0.0.1:5174'],
+        origin: [
+            env_1.env.frontendUrl,
+            'http://localhost:5173',
+            'http://localhost:5174',
+            'http://localhost:5175',
+            'http://127.0.0.1:5173',
+            'http://127.0.0.1:5174',
+            'http://127.0.0.1:5175',
+        ],
         credentials: true,
     }));
     app.use(express_1.default.json({ limit: '2mb' }));
@@ -70,6 +79,7 @@ function createApp() {
     app.use('/api/dashboard', dashboardRoutes_1.default);
     app.use('/api/reports', reportRoutes_1.default);
     app.use('/api/settings', settingsRoutes_1.default);
+    app.use('/api', razorpayRoutes_1.default);
     app.use(errorHandler_1.errorHandler);
     return app;
 }

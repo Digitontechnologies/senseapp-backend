@@ -42,6 +42,7 @@ router.get('/admin', authorize(UserRole.ADMIN), async (_req, res, next) => {
       prisma.registration.count({ where: { status: RegistrationStatus.PENDING_APPROVAL } }),
       prisma.payment.count({
         where: {
+          registration: { status: { not: RegistrationStatus.REJECTED } },
           status: {
             in: [
               PaymentStatus.NOT_REQUESTED,
@@ -61,11 +62,11 @@ router.get('/admin', authorize(UserRole.ADMIN), async (_req, res, next) => {
       prisma.trainer.count({ where: { isActive: true } }),
       prisma.certificate.count(),
       prisma.course.findMany({
-        select: { id: true, name: true, _count: { select: { leads: true } } },
+        select: { id: true, name: true, _count: { select: { leads: { where: { deletedAt: null } } } } },
       }),
       prisma.lead.findMany({
         where: { deletedAt: null },
-        select: { createdAt: true, status: true },
+        select: { createdAt: true, status: true, source: true },
       }),
       prisma.trainer.findMany({
         select: { id: true, name: true, _count: { select: { students: true } } },
@@ -121,9 +122,22 @@ router.get('/admin', authorize(UserRole.ADMIN), async (_req, res, next) => {
       if (dailyLeadMap.has(key)) dailyLeadMap.set(key, (dailyLeadMap.get(key) || 0) + 1);
     });
 
-    // Lead Conversion Breakdown
+    // Lead Conversion Breakdown & Lead Source Analytics
     const statusMap = new Map<string, number>();
-    leadsForCharts.forEach((l) => statusMap.set(l.status, (statusMap.get(l.status) || 0) + 1));
+    const sourceMap = new Map<string, number>();
+    leadsForCharts.forEach((l) => {
+      statusMap.set(l.status, (statusMap.get(l.status) || 0) + 1);
+      const src = (l.source || 'Direct').trim() || 'Direct';
+      sourceMap.set(src, (sourceMap.get(src) || 0) + 1);
+    });
+    const totalLeadCountForSource = leadsForCharts.length || 1;
+    const leadSources = Array.from(sourceMap.entries())
+      .map(([source, count]) => ({
+        source,
+        count,
+        percentage: Math.round((count / totalLeadCountForSource) * 100),
+      }))
+      .sort((a, b) => b.count - a.count);
 
     // Monthly Revenue
     const monthMap = new Map<string, number>();
@@ -162,6 +176,7 @@ router.get('/admin', authorize(UserRole.ADMIN), async (_req, res, next) => {
           .map(([month, revenue]) => ({ month, revenue })),
         paymentStatus: paymentStatusGroups.map((g) => ({ status: g.status, count: g._count.id })),
         trainerWiseStudents: trainers.map((t) => ({ name: t.name, count: t._count.students })),
+        leadSources,
       },
       recentActivities: {
         recentLeads,

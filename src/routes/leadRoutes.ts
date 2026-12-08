@@ -269,4 +269,30 @@ router.post('/:id/send-registration-link', async (req, res, next) => {
   }
 });
 
+router.delete('/:id', authorize(UserRole.ADMIN), async (req, res, next) => {
+  try {
+    const id = String(req.params.id);
+    const lead = await prisma.lead.findUnique({ where: { id } });
+    if (!lead || lead.deletedAt) throw new AppError('Lead not found', 404, 'NOT_FOUND');
+
+    await prisma.lead.update({
+      where: { id },
+      data: { deletedAt: new Date() },
+    });
+
+    await recordAuditLog({
+      userId: req.user!.id,
+      action: 'LEAD_DELETED',
+      entityType: 'Lead',
+      entityId: id,
+      details: { leadCode: lead.leadCode, studentName: lead.studentName },
+      ipAddress: req.ip,
+    });
+
+    res.json({ success: true, message: 'Lead deleted successfully' });
+  } catch (err) {
+    next(err);
+  }
+});
+
 export default router;

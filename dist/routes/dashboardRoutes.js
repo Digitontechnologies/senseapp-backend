@@ -17,6 +17,7 @@ router.get('/admin', (0, auth_1.authorize)(client_1.UserRole.ADMIN), async (_req
             prisma_1.prisma.registration.count({ where: { status: client_1.RegistrationStatus.PENDING_APPROVAL } }),
             prisma_1.prisma.payment.count({
                 where: {
+                    registration: { status: { not: client_1.RegistrationStatus.REJECTED } },
                     status: {
                         in: [
                             client_1.PaymentStatus.NOT_REQUESTED,
@@ -36,11 +37,11 @@ router.get('/admin', (0, auth_1.authorize)(client_1.UserRole.ADMIN), async (_req
             prisma_1.prisma.trainer.count({ where: { isActive: true } }),
             prisma_1.prisma.certificate.count(),
             prisma_1.prisma.course.findMany({
-                select: { id: true, name: true, _count: { select: { leads: true } } },
+                select: { id: true, name: true, _count: { select: { leads: { where: { deletedAt: null } } } } },
             }),
             prisma_1.prisma.lead.findMany({
                 where: { deletedAt: null },
-                select: { createdAt: true, status: true },
+                select: { createdAt: true, status: true, source: true },
             }),
             prisma_1.prisma.trainer.findMany({
                 select: { id: true, name: true, _count: { select: { students: true } } },
@@ -94,9 +95,22 @@ router.get('/admin', (0, auth_1.authorize)(client_1.UserRole.ADMIN), async (_req
             if (dailyLeadMap.has(key))
                 dailyLeadMap.set(key, (dailyLeadMap.get(key) || 0) + 1);
         });
-        // Lead Conversion Breakdown
+        // Lead Conversion Breakdown & Lead Source Analytics
         const statusMap = new Map();
-        leadsForCharts.forEach((l) => statusMap.set(l.status, (statusMap.get(l.status) || 0) + 1));
+        const sourceMap = new Map();
+        leadsForCharts.forEach((l) => {
+            statusMap.set(l.status, (statusMap.get(l.status) || 0) + 1);
+            const src = (l.source || 'Direct').trim() || 'Direct';
+            sourceMap.set(src, (sourceMap.get(src) || 0) + 1);
+        });
+        const totalLeadCountForSource = leadsForCharts.length || 1;
+        const leadSources = Array.from(sourceMap.entries())
+            .map(([source, count]) => ({
+            source,
+            count,
+            percentage: Math.round((count / totalLeadCountForSource) * 100),
+        }))
+            .sort((a, b) => b.count - a.count);
         // Monthly Revenue
         const monthMap = new Map();
         paidPayments.forEach((p) => {
@@ -132,6 +146,7 @@ router.get('/admin', (0, auth_1.authorize)(client_1.UserRole.ADMIN), async (_req
                     .map(([month, revenue]) => ({ month, revenue })),
                 paymentStatus: paymentStatusGroups.map((g) => ({ status: g.status, count: g._count.id })),
                 trainerWiseStudents: trainers.map((t) => ({ name: t.name, count: t._count.students })),
+                leadSources,
             },
             recentActivities: {
                 recentLeads,

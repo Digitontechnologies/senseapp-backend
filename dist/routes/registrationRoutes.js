@@ -74,6 +74,9 @@ router.patch('/:id/review', (0, auth_1.authorize)(client_1.UserRole.ADMIN), (0, 
         });
         if (!existing)
             throw new errors_1.AppError('Registration not found', 404, 'NOT_FOUND');
+        if (status === 'APPROVED' && existing.payment?.status !== client_1.PaymentStatus.PAID) {
+            throw new errors_1.AppError('Payment status must be PAID before approving and sending the Offer Letter.', 400, 'PAYMENT_NOT_PAID');
+        }
         const updated = await prisma_1.prisma.$transaction(async (tx) => {
             const reg = await tx.registration.update({
                 where: { id },
@@ -108,11 +111,37 @@ router.patch('/:id/review', (0, auth_1.authorize)(client_1.UserRole.ADMIN), (0, 
                     });
                 }
             }
+            if (status === 'REJECTED') {
+                if (existing.leadId) {
+                    await tx.lead.update({
+                        where: { id: existing.leadId },
+                        data: { status: client_1.LeadStatus.LOST },
+                    });
+                }
+                if (existing.payment && existing.payment.status !== client_1.PaymentStatus.PAID) {
+                    await tx.payment.update({
+                        where: { id: existing.payment.id },
+                        data: {
+                            status: client_1.PaymentStatus.REJECTED,
+                            rejectionReason: reviewNotes || 'Registration rejected by Admin',
+                        },
+                    });
+                    await tx.paymentHistory.create({
+                        data: {
+                            paymentId: existing.payment.id,
+                            previousStatus: existing.payment.status,
+                            newStatus: client_1.PaymentStatus.REJECTED,
+                            changedById: req.user.id,
+                            note: reviewNotes || 'Payment closed because registration was rejected',
+                        },
+                    });
+                }
+            }
             return reg;
         });
         let offerLetter = existing.offerLetter;
-        // On Approval, automatically generate Offer Letter PDF and email to student
-        if (status === 'APPROVED') {
+        // On Approval, generate & email Offer Letter PDF ONLY if payment is already PAID
+        if (status === 'APPROVED' && existing.payment?.status === client_1.PaymentStatus.PAID) {
             const offerCode = offerLetter?.offerCode || (0, idGenerator_1.generateBusinessCode)('OFR');
             const parsedStartDate = startDate ? new Date(startDate) : null;
             const pdfResult = await (0, pdfService_1.generateOfferLetterPdf)({
@@ -185,6 +214,49 @@ router.patch('/:id/review', (0, auth_1.authorize)(client_1.UserRole.ADMIN), (0, 
             ipAddress: req.ip,
         });
         res.json({ success: true, registration: updated, offerLetter });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.delete('/:id', (0, auth_1.authorize)(client_1.UserRole.ADMIN), async (req, res, next) => {
+    try {
+        const id = String(req.params.id);
+        const existing = await prisma_1.prisma.registration.findUnique({
+            where: { id },
+            include: { student: true, payment: true, offerLetter: true },
+        });
+        if (!existing)
+            throw new errors_1.AppError('Registration not found', 404, 'NOT_FOUND');
+        if (status === 'APPROVED' && existing.payment?.status !== client_1.PaymentStatus.PAID) {
+            throw new errors_1.AppError('Payment status must be PAID before approving and sending the Offer Letter.', 400, 'PAYMENT_NOT_PAID');
+        }
+        await prisma_1.prisma.$transaction(async (tx) => {
+            if (existing.student) {
+                await tx.certificate.deleteMany({ where: { studentId: existing.student.id } });
+                await tx.certificateRecommendation.deleteMany({ where: { studentId: existing.student.id } });
+                await tx.batchStudentHistory.deleteMany({ where: { studentId: existing.student.id } });
+                await tx.trainerAssignmentHistory.deleteMany({ where: { studentId: existing.student.id } });
+                await tx.student.delete({ where: { id: existing.student.id } });
+            }
+            if (existing.payment) {
+                await tx.paymentHistory.deleteMany({ where: { paymentId: existing.payment.id } });
+                await tx.payment.delete({ where: { id: existing.payment.id } });
+            }
+            if (existing.offerLetter) {
+                await tx.offerLetter.delete({ where: { id: existing.offerLetter.id } });
+            }
+            await tx.registration.delete({ where: { id } });
+        });
+        await (0, audit_1.recordAuditLog)({
+            userId: req.user.id,
+            action: 'REGISTRATION_DELETED',
+            entityType: 'Registration',
+            entityId: id,
+            details: { registrationCode: existing.registrationCode, fullName: existing.fullName },
+            ipAddress: req.ip,
+        });
+        res.json({ success: true, message: 'Registration deleted successfully' });
     }
     catch (err) {
         next(err);

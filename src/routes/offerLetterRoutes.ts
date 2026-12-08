@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import fs from 'fs';
-import { UserRole } from '@prisma/client';
+import { PaymentStatus, UserRole } from '@prisma/client';
 import { prisma } from '../config/prisma';
 import { authenticate, authorize } from '../middleware/auth';
 import { AppError } from '../utils/errors';
@@ -53,9 +53,12 @@ router.post('/:id/regenerate', async (req, res, next) => {
     const id = String(req.params.id);
     const offer = await prisma.offerLetter.findUnique({
       where: { id },
-      include: { registration: { include: { course: true } } },
+      include: { registration: { include: { course: true, payment: true } } },
     });
     if (!offer) throw new AppError('Offer letter not found', 404, 'NOT_FOUND');
+    if (!offer.registration.payment || offer.registration.payment.status !== PaymentStatus.PAID) {
+      throw new AppError('Offer letter can only be sent after payment status is PAID.', 400, 'PAYMENT_NOT_PAID');
+    }
 
     const pdfResult = await generateOfferLetterPdf({
       offerCode: offer.offerCode,
@@ -84,9 +87,12 @@ router.post('/:id/resend', async (req, res, next) => {
     const id = String(req.params.id);
     const offer = await prisma.offerLetter.findUnique({
       where: { id },
-      include: { registration: { include: { course: true } } },
+      include: { registration: { include: { course: true, payment: true } } },
     });
     if (!offer) throw new AppError('Offer letter not found', 404, 'NOT_FOUND');
+    if (!offer.registration.payment || offer.registration.payment.status !== PaymentStatus.PAID) {
+      throw new AppError('Offer letter can only be sent after payment status is PAID.', 400, 'PAYMENT_NOT_PAID');
+    }
 
     const absPath = storageService.resolveAbsolutePath(offer.pdfPath);
     if (!fs.existsSync(absPath)) throw new AppError('PDF file missing; regenerate first', 404, 'FILE_NOT_FOUND');

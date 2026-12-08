@@ -6,7 +6,8 @@ import { validateBody } from '../middleware/validate';
 import { imageUpload } from '../middleware/upload';
 import { storageService } from '../services/storageService';
 import { AppError } from '../utils/errors';
-import { generateBusinessCode } from '../utils/idGenerator';
+import { env } from '../config/env';
+import { generateBusinessCode, generateSecureToken } from '../utils/idGenerator';
 import { getSystemBranding, renderEmailLayout, sendEmailWithLog } from '../services/emailService';
 
 const router = Router();
@@ -99,6 +100,9 @@ router.post('/leads', validateBody(publicLeadSchema), async (req, res, next) => 
     });
 
     const leadCode = generateBusinessCode('LD');
+    const registrationToken = generateSecureToken(24);
+    const registrationTokenExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    const registrationUrl = `${env.frontendUrl}/register/${registrationToken}`;
 
     const lead = await prisma.lead.create({
       data: {
@@ -119,49 +123,90 @@ router.post('/leads', validateBody(publicLeadSchema), async (req, res, next) => 
         utmTerm: data.utmTerm,
         adSetId: data.adSetId,
         adId: data.adId,
-        status: LeadStatus.NEW,
+        status: LeadStatus.REGISTRATION_LINK_SENT,
+        registrationToken,
+        registrationTokenExpiresAt,
         assignedToId: telecaller?.id ?? null,
         activities: {
-          create: {
-            actionType: 'LEAD_CREATED',
-            newStatus: LeadStatus.NEW,
-            note: `Enquiry submitted via ${data.utmSource || data.source || 'Instagram'} landing page`,
-          },
+          create: [
+            {
+              actionType: 'LEAD_CREATED',
+              newStatus: LeadStatus.NEW,
+              note: `Enquiry submitted via ${data.utmSource || data.source || 'Instagram'} landing page`,
+            },
+            {
+              actionType: 'REGISTRATION_LINK_SENT',
+              previousStatus: LeadStatus.NEW,
+              newStatus: LeadStatus.REGISTRATION_LINK_SENT,
+              note: `Registration link automatically emailed to ${normalizedEmail}`,
+            },
+          ],
         },
       },
       include: { course: true },
     });
 
-    // Notify Admin via Email
+    // Notify Admin & Send Confirmation Email to Student
     const branding = await getSystemBranding();
-    await sendEmailWithLog({
-      to: branding.officialEmail,
-      subject: `New Internship Lead: ${lead.studentName} (${lead.leadCode})`,
-      templateName: 'new_lead_admin_alert',
-      referenceType: 'Lead',
-      referenceId: lead.id,
-      idempotencyKey: `lead-created-${lead.id}`,
-      html: renderEmailLayout({
-        ...branding,
-        title: 'New Internship Lead Received',
-        bodyHtml: `
-          <p>A new student enquiry has been submitted on the landing page.</p>
-          <table style="width:100%;border-collapse:collapse;margin:16px 0;">
-            <tr><td style="padding:6px 0;color:#64748b;">Lead ID:</td><td style="font-weight:600;">${lead.leadCode}</td></tr>
-            <tr><td style="padding:6px 0;color:#64748b;">Student:</td><td style="font-weight:600;">${lead.studentName}</td></tr>
-            <tr><td style="padding:6px 0;color:#64748b;">Phone:</td><td>${lead.phone}</td></tr>
-            <tr><td style="padding:6px 0;color:#64748b;">Email:</td><td>${lead.email}</td></tr>
-            <tr><td style="padding:6px 0;color:#64748b;">College:</td><td>${lead.collegeName} (${lead.degree} - ${lead.department}, ${lead.yearOfStudy})</td></tr>
-            <tr><td style="padding:6px 0;color:#64748b;">Course:</td><td style="font-weight:600;">${course.name}</td></tr>
-            <tr><td style="padding:6px 0;color:#64748b;">Source / Campaign:</td><td>${lead.source} ${lead.utmCampaign ? `/ ${lead.utmCampaign}` : ''}</td></tr>
-          </table>
-        `,
+    await Promise.allSettled([
+      sendEmailWithLog({
+        to: branding.officialEmail,
+        subject: `New Internship Lead: ${lead.studentName} (${lead.leadCode})`,
+        templateName: 'new_lead_admin_alert',
+        referenceType: 'Lead',
+        referenceId: lead.id,
+        idempotencyKey: `lead-created-${lead.id}`,
+        html: renderEmailLayout({
+          ...branding,
+          title: 'New Internship Lead Received',
+          bodyHtml: `
+            <p>A new student enquiry has been submitted on the landing page.</p>
+            <table style="width:100%;border-collapse:collapse;margin:16px 0;">
+              <tr><td style="padding:6px 0;color:#64748b;">Lead ID:</td><td style="font-weight:600;">${lead.leadCode}</td></tr>
+              <tr><td style="padding:6px 0;color:#64748b;">Student:</td><td style="font-weight:600;">${lead.studentName}</td></tr>
+              <tr><td style="padding:6px 0;color:#64748b;">Phone:</td><td>${lead.phone}</td></tr>
+              <tr><td style="padding:6px 0;color:#64748b;">Email:</td><td>${lead.email}</td></tr>
+              <tr><td style="padding:6px 0;color:#64748b;">College:</td><td>${lead.collegeName} (${lead.degree} - ${lead.department}, ${lead.yearOfStudy})</td></tr>
+              <tr><td style="padding:6px 0;color:#64748b;">Course:</td><td style="font-weight:600;">${course.name}</td></tr>
+              <tr><td style="padding:6px 0;color:#64748b;">Source / Campaign:</td><td>${lead.source} ${lead.utmCampaign ? `/ ${lead.utmCampaign}` : ''}</td></tr>
+            </table>
+          `,
+        }),
       }),
-    });
+      sendEmailWithLog({
+        to: lead.email,
+        subject: `Complete Your Registration — ${course.name} (${lead.leadCode})`,
+        templateName: 'lead_enquiry_confirmation_student',
+        referenceType: 'Lead',
+        referenceId: lead.id,
+        idempotencyKey: `lead-student-ack-${lead.id}`,
+        html: renderEmailLayout({
+          ...branding,
+          title: 'Thank You! Complete Your Internship Registration',
+          bodyHtml: `
+            <p>Dear <strong>${lead.studentName}</strong>,</p>
+            <p>Thank you for submitting your enquiry for <strong>${course.name}</strong> at <strong>${branding.companyName}</strong>.</p>
+            <table style="width:100%;border-collapse:collapse;margin:16px 0;background:#f8fafc;border-radius:8px;padding:12px;">
+              <tr><td style="padding:6px 12px;color:#64748b;">Enquiry Reference:</td><td style="padding:6px 12px;font-weight:600;">${lead.leadCode}</td></tr>
+              <tr><td style="padding:6px 12px;color:#64748b;">Program:</td><td style="padding:6px 12px;font-weight:600;">${course.name}</td></tr>
+              <tr><td style="padding:6px 12px;color:#64748b;">Duration &amp; Mode:</td><td style="padding:6px 12px;">${course.durationDays} Days • ${course.trainingMode} (${course.platform})</td></tr>
+              <tr><td style="padding:6px 12px;color:#64748b;">Program Fee:</td><td style="padding:6px 12px;font-weight:600;">₹${course.currentFee.toLocaleString('en-IN')}</td></tr>
+            </table>
+            <p>Please click the button below to complete your internship registration form (valid for 7 days):</p>
+            <p style="margin:20px 0;">
+              <a href="${registrationUrl}" style="display:inline-block;background-color:#2563eb;color:#ffffff;text-decoration:none;padding:12px 24px;border-radius:8px;font-weight:600;">
+                Complete Registration Form
+              </a>
+            </p>
+            <p style="font-size:12px;color:#64748b;">If the button does not work, copy and paste this link: <a href="${registrationUrl}">${registrationUrl}</a></p>
+          `,
+        }),
+      }),
+    ]);
 
     res.status(201).json({
       success: true,
-      message: 'Your internship enquiry has been submitted successfully! Our counselor will contact you shortly.',
+      message: 'Your enquiry has been submitted! We have emailed your registration link.',
       lead: {
         leadCode: lead.leadCode,
         studentName: lead.studentName,
@@ -277,6 +322,9 @@ router.post('/registration/:token', imageUpload.single('profilePhoto'), async (r
     }
 
     const registrationCode = generateBusinessCode('REG');
+    const paymentToken = generateSecureToken(24);
+    const paymentExpiresAt = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000);
+    const paymentLink = `${env.frontendUrl}/payment-proof/${paymentToken}`;
 
     const registration = await prisma.$transaction(async (tx) => {
       const created = await tx.registration.create({
@@ -301,6 +349,23 @@ router.post('/registration/:token', imageUpload.single('profilePhoto'), async (r
         },
       });
 
+      await tx.payment.create({
+        data: {
+          registrationId: created.id,
+          courseFee: course.currentFee,
+          status: PaymentStatus.PAYMENT_LINK_SENT,
+          paymentLink,
+          paymentProofToken: paymentToken,
+          paymentProofTokenExpiresAt: paymentExpiresAt,
+          history: {
+            create: {
+              newStatus: PaymentStatus.PAYMENT_LINK_SENT,
+              note: 'Payment link automatically generated on registration submission',
+            },
+          },
+        },
+      });
+
       await tx.lead.update({
         where: { id: lead.id },
         data: { status: LeadStatus.REGISTRATION_COMPLETED },
@@ -312,7 +377,7 @@ router.post('/registration/:token', imageUpload.single('profilePhoto'), async (r
           actionType: 'REGISTRATION_SUBMITTED',
           previousStatus: lead.status,
           newStatus: LeadStatus.REGISTRATION_COMPLETED,
-          note: `Student submitted registration (${registrationCode})`,
+          note: `Student submitted registration (${registrationCode}); payment link emailed`,
         },
       });
 
@@ -320,28 +385,54 @@ router.post('/registration/:token', imageUpload.single('profilePhoto'), async (r
     });
 
     const branding = await getSystemBranding();
-    await sendEmailWithLog({
-      to: branding.officialEmail,
-      subject: `Registration Submitted: ${registration.fullName} (${registration.registrationCode})`,
-      templateName: 'registration_submitted_admin',
-      referenceType: 'Registration',
-      referenceId: registration.id,
-      idempotencyKey: `reg-submitted-${registration.id}`,
-      html: renderEmailLayout({
-        ...branding,
-        title: 'New Student Registration Submitted',
-        bodyHtml: `
-          <p><strong>${registration.fullName}</strong> has completed the internship registration form.</p>
-          <p>Registration ID: <strong>${registration.registrationCode}</strong><br/>
-          Course: <strong>${course.name}</strong><br/>
-          Fee Snapshot: <strong>₹${registration.feeSnapshot.toLocaleString('en-IN')}</strong></p>
-          <p>Please review and approve this registration in the Admin Portal.</p>
-        `,
+    await Promise.allSettled([
+      sendEmailWithLog({
+        to: branding.officialEmail,
+        subject: `Registration Submitted: ${registration.fullName} (${registration.registrationCode})`,
+        templateName: 'registration_submitted_admin',
+        referenceType: 'Registration',
+        referenceId: registration.id,
+        idempotencyKey: `reg-submitted-${registration.id}`,
+        html: renderEmailLayout({
+          ...branding,
+          title: 'New Student Registration Submitted',
+          bodyHtml: `
+            <p><strong>${registration.fullName}</strong> has completed the internship registration form.</p>
+            <p>Registration ID: <strong>${registration.registrationCode}</strong><br/>
+            Course: <strong>${course.name}</strong><br/>
+            Fee Snapshot: <strong>₹${registration.feeSnapshot.toLocaleString('en-IN')}</strong></p>
+            <p>The Razorpay payment link has been automatically emailed to the student.</p>
+          `,
+        }),
       }),
-    });
+      sendEmailWithLog({
+        to: registration.email,
+        subject: `Complete Fee Payment — ${course.name} (${registration.registrationCode})`,
+        templateName: 'payment_link_student',
+        referenceType: 'Registration',
+        referenceId: registration.id,
+        idempotencyKey: `reg-payment-link-${registration.id}`,
+        html: renderEmailLayout({
+          ...branding,
+          title: 'Registration Received! Complete Your Fee Payment',
+          bodyHtml: `
+            <p>Dear <strong>${registration.fullName}</strong>,</p>
+            <p>Thank you for completing your registration (<strong>${registration.registrationCode}</strong>) for <strong>${course.name}</strong>.</p>
+            <p>To confirm your internship seat and receive your official Offer Letter, please complete the fee payment of <strong>₹${course.currentFee.toLocaleString('en-IN')}</strong> using the link below:</p>
+            <p style="margin:20px 0;">
+              <a href="${paymentLink}" style="display:inline-block;background-color:#2563eb;color:#ffffff;text-decoration:none;padding:12px 24px;border-radius:8px;font-weight:600;">
+                Pay ₹${course.currentFee.toLocaleString('en-IN')} Online Now
+              </a>
+            </p>
+            <p style="font-size:12px;color:#64748b;">Once your payment is completed, your seat will be confirmed and your Offer Letter PDF will be emailed automatically.</p>
+          `,
+        }),
+      }),
+    ]);
 
     res.status(201).json({
       success: true,
+      paymentLink,
       registration: {
         registrationCode: registration.registrationCode,
         fullName: registration.fullName,
@@ -369,6 +460,9 @@ router.get('/payment-proof/:token', async (req, res, next) => {
 
     if (!payment || !payment.paymentProofTokenExpiresAt || payment.paymentProofTokenExpiresAt < new Date()) {
       throw new AppError('This payment proof link is invalid or has expired.', 404, 'INVALID_TOKEN');
+    }
+    if (payment.registration.status === 'REJECTED') {
+      throw new AppError('This registration has been rejected and is no longer eligible for payment.', 400, 'REGISTRATION_REJECTED');
     }
 
     const branding = await getSystemBranding();
@@ -406,6 +500,9 @@ router.post('/payment-proof/:token', imageUpload.single('screenshot'), async (re
 
     if (!payment || !payment.paymentProofTokenExpiresAt || payment.paymentProofTokenExpiresAt < new Date()) {
       throw new AppError('This payment proof link is invalid or has expired.', 404, 'INVALID_TOKEN');
+    }
+    if (payment.registration.status === 'REJECTED') {
+      throw new AppError('This registration has been rejected and is no longer eligible for payment.', 400, 'REGISTRATION_REJECTED');
     }
 
     if (payment.status === PaymentStatus.PAID) {
