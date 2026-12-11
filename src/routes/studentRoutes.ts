@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { PaymentStatus, TrainingStatus, UserRole } from '@prisma/client';
+import { ensureRecommendationForCompletedStudent } from '../services/certificateService';
 import { z } from 'zod';
 import { prisma } from '../config/prisma';
 import { authenticate, authorize } from '../middleware/auth';
@@ -172,27 +173,35 @@ router.post('/confirm', authorize(UserRole.ADMIN), validateBody(confirmSchema), 
 
 const assignTrainerSchema = z.object({
   trainerId: z.string().min(1),
+  batchId: z.string().optional().nullable(),
   note: z.string().optional(),
 });
 
 router.patch('/:id/assign-trainer', authorize(UserRole.ADMIN), validateBody(assignTrainerSchema), async (req, res, next) => {
   try {
     const id = String(req.params.id);
-    const { trainerId, note } = req.body;
+    const { trainerId, batchId, note } = req.body;
 
-    const [student, trainer] = await Promise.all([
+    const [student, trainer, batch] = await Promise.all([
       prisma.student.findUnique({ where: { id }, include: { registration: true, course: true } }),
       prisma.trainer.findUnique({ where: { id: trainerId } }),
+      batchId ? prisma.batch.findUnique({ where: { id: batchId } }) : Promise.resolve(null),
     ]);
 
     if (!student) throw new AppError('Student not found', 404, 'NOT_FOUND');
     if (!trainer || !trainer.isActive) throw new AppError('Trainer not found or inactive', 404, 'NOT_FOUND');
+    if (batchId && !batch) throw new AppError('Batch not found', 404, 'NOT_FOUND');
+
+    const nextBatchId = batchId === undefined ? student.batchId : batch ? batch.id : null;
 
     const updated = await prisma.$transaction(async (tx) => {
       const s = await tx.student.update({
         where: { id },
-        data: { trainerId: trainer.id },
-        include: { trainer: true, course: true, registration: true },
+        data: {
+          trainerId: trainer.id,
+          ...(batchId !== undefined ? { batchId: nextBatchId } : {}),
+        },
+        include: { trainer: true, batch: true, course: true, registration: true },
       });
 
       await tx.trainerAssignmentHistory.create({
@@ -204,6 +213,31 @@ router.patch('/:id/assign-trainer', authorize(UserRole.ADMIN), validateBody(assi
           note: note || 'Trainer assigned by Admin',
         },
       });
+
+      if (batchId !== undefined && nextBatchId !== student.batchId) {
+        if (student.batchId) {
+          await tx.batchStudentHistory.create({
+            data: {
+              batchId: student.batchId,
+              studentId: id,
+              action: 'REMOVED',
+              changedById: req.user!.id,
+              note: note || 'Batch changed during trainer assignment',
+            },
+          });
+        }
+        if (nextBatchId) {
+          await tx.batchStudentHistory.create({
+            data: {
+              batchId: nextBatchId,
+              studentId: id,
+              action: 'ADDED',
+              changedById: req.user!.id,
+              note: note || 'Batch assigned with trainer',
+            },
+          });
+        }
+      }
 
       return s;
     });
@@ -239,6 +273,10 @@ router.patch('/:id/training-status', validateBody(trainingStatusSchema), async (
         trainingCompletedAt: trainingStatus === TrainingStatus.COMPLETED ? new Date() : null,
       },
     });
+
+    if (trainingStatus === TrainingStatus.COMPLETED) {
+      await ensureRecommendationForCompletedStudent(updated.id);
+    }
 
     res.json({ success: true, student: updated });
   } catch (err) {

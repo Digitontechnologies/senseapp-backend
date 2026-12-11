@@ -10,7 +10,7 @@ router.get('/admin', (0, auth_1.authorize)(client_1.UserRole.ADMIN), async (_req
     try {
         const startOfToday = new Date();
         startOfToday.setHours(0, 0, 0, 0);
-        const [totalLeads, newLeadsToday, totalRegistrations, pendingApprovals, paymentPending, paidPayments, activeBatches, totalTrainers, certificatesIssued, courses, leadsForCharts, trainers, recentLeads, recentRegistrations, recentPayments, recentRecommendations,] = await Promise.all([
+        const [totalLeads, newLeadsToday, totalRegistrations, pendingApprovals, paymentPending, paidPayments, activeBatches, totalTrainers, totalCompletedStudents, certificatesIssued, courses, leadsForCharts, trainers, recentLeads, recentRegistrations, recentPayments, recentRecommendations,] = await Promise.all([
             prisma_1.prisma.lead.count({ where: { deletedAt: null } }),
             prisma_1.prisma.lead.count({ where: { deletedAt: null, createdAt: { gte: startOfToday } } }),
             prisma_1.prisma.registration.count(),
@@ -35,6 +35,7 @@ router.get('/admin', (0, auth_1.authorize)(client_1.UserRole.ADMIN), async (_req
             }),
             prisma_1.prisma.batch.count({ where: { status: client_1.BatchStatus.ACTIVE } }),
             prisma_1.prisma.trainer.count({ where: { isActive: true } }),
+            prisma_1.prisma.student.count({ where: { trainingStatus: client_1.TrainingStatus.COMPLETED } }),
             prisma_1.prisma.certificate.count(),
             prisma_1.prisma.course.findMany({
                 select: { id: true, name: true, _count: { select: { leads: { where: { deletedAt: null } } } } },
@@ -135,6 +136,7 @@ router.get('/admin', (0, auth_1.authorize)(client_1.UserRole.ADMIN), async (_req
                 totalRevenue,
                 activeBatches,
                 totalTrainers,
+                totalCompletedStudents,
                 certificatesIssued,
             },
             charts: {

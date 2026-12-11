@@ -15,6 +15,7 @@ const idGenerator_1 = require("../utils/idGenerator");
 const pdfService_1 = require("../services/pdfService");
 const storageService_1 = require("../services/storageService");
 const emailService_1 = require("../services/emailService");
+const certificateService_1 = require("../services/certificateService");
 const audit_1 = require("../utils/audit");
 const router = (0, express_1.Router)();
 router.use(auth_1.authenticate, (0, auth_1.authorize)(client_1.UserRole.ADMIN, client_1.UserRole.TRAINER));
@@ -151,26 +152,35 @@ router.patch('/recommendations/:id/review', (0, auth_1.authorize)(client_1.UserR
                 },
             });
             const branding = await (0, emailService_1.getSystemBranding)();
+            const cleanCompany = branding.companyName.replace(/\.+$/, '');
+            const formattedName = rec.student.registration.fullName
+                .trim()
+                .split(/\s+/)
+                .map((w) => (w.length > 0 ? w.charAt(0).toUpperCase() + w.slice(1) : w))
+                .join(' ');
+            const programLabel = /internship/i.test(rec.student.course.name)
+                ? rec.student.course.name
+                : `${rec.student.course.name} Internship`;
             const emailLog = await (0, emailService_1.sendEmailWithLog)({
                 to: rec.student.registration.email,
-                subject: `Internship Completion Certificate (${certCode}) — ${rec.student.course.name}`,
+                subject: `Certificate of Completion — ${programLabel} | ${cleanCompany}`,
                 templateName: 'certificate_issued_student',
                 referenceType: 'Certificate',
                 referenceId: certificate.id,
                 idempotencyKey: `certificate-${certificate.id}`,
                 html: (0, emailService_1.renderEmailLayout)({
                     ...branding,
-                    title: 'Congratulations on Completing Your Internship!',
+                    title: 'Certificate of Internship Completion',
                     bodyHtml: `
-              <p>Dear <strong>${rec.student.registration.fullName}</strong>,</p>
-              <p>Congratulations on successfully completing your <strong>${rec.student.course.name}</strong> internship with ${branding.companyName}.</p>
-              <p>Your verified Certificate of Completion (Certificate ID: <strong>${certCode}</strong>) is attached to this email.</p>
-              <p>We wish you all the best in your career ahead!</p>
+              <p>Dear <strong>${formattedName}</strong>,</p>
+              <p>Congratulations on successfully completing the <strong>${programLabel}</strong> program with <strong>${cleanCompany}</strong>.</p>
+              <p>Please find your official Certificate of Completion attached to this email in PDF format for your academic and professional records.</p>
+              <p>We appreciate your dedication and wish you continued success in your career ahead.</p>
             `,
                 }),
                 attachments: [
                     {
-                        filename: `${certCode}-Certificate.pdf`,
+                        filename: `${formattedName.replace(/[^a-zA-Z0-9]+/g, '_')}_Internship_Certificate.pdf`,
                         content: pdfResult.buffer,
                         contentType: 'application/pdf',
                     },
@@ -217,12 +227,158 @@ router.get('/', (0, auth_1.authorize)(client_1.UserRole.ADMIN), async (_req, res
         next(err);
     }
 });
+const generateCertSchema = zod_1.z.object({
+    startDate: zod_1.z.string().optional(),
+    endDate: zod_1.z.string().optional(),
+});
+router.post('/recommendations/:id/generate', (0, auth_1.authorize)(client_1.UserRole.ADMIN), (0, validate_1.validateBody)(generateCertSchema), async (req, res, next) => {
+    try {
+        const id = String(req.params.id);
+        const { startDate, endDate } = req.body;
+        const rec = await prisma_1.prisma.certificateRecommendation.findUnique({
+            where: { id },
+            include: {
+                student: {
+                    include: {
+                        registration: true,
+                        course: true,
+                        batch: true,
+                    },
+                },
+                certificate: true,
+            },
+        });
+        if (!rec)
+            throw new errors_1.AppError('Certificate record not found', 404, 'NOT_FOUND');
+        const certCode = rec.certificate?.certificateCode || (0, idGenerator_1.generateBusinessCode)('CERT');
+        const certStart = startDate
+            ? new Date(startDate)
+            : rec.student.batch?.startDate || rec.student.trainingStartedAt || rec.student.confirmationDate;
+        let certEnd = endDate
+            ? new Date(endDate)
+            : rec.student.batch?.endDate || rec.student.trainingCompletedAt || new Date();
+        if (!endDate && !rec.student.batch?.endDate && certEnd.toDateString() === certStart.toDateString()) {
+            certEnd = new Date(certStart.getTime() + Math.max(rec.student.course.durationDays - 1, 1) * 86400000);
+        }
+        const pdfResult = await (0, pdfService_1.generateCertificatePdf)({
+            certificateCode: certCode,
+            studentName: rec.student.registration.fullName,
+            courseName: rec.student.course.name,
+            durationDays: rec.student.course.durationDays,
+            startDate: certStart,
+            endDate: certEnd,
+        });
+        await prisma_1.prisma.certificateRecommendation.update({
+            where: { id },
+            data: {
+                status: client_1.RecommendationStatus.APPROVED,
+                reviewedById: req.user.id,
+                reviewedAt: new Date(),
+            },
+        });
+        const certificate = await prisma_1.prisma.certificate.upsert({
+            where: { studentId: rec.studentId },
+            create: {
+                certificateCode: certCode,
+                studentId: rec.studentId,
+                recommendationId: rec.id,
+                startDate: certStart,
+                endDate: certEnd,
+                pdfPath: pdfResult.relativePath,
+                issuedById: req.user.id,
+                emailStatus: client_1.EmailDeliveryStatus.PENDING,
+            },
+            update: {
+                startDate: certStart,
+                endDate: certEnd,
+                pdfPath: pdfResult.relativePath,
+                issuedById: req.user.id,
+            },
+        });
+        await (0, audit_1.recordAuditLog)({
+            userId: req.user.id,
+            action: 'CERTIFICATE_GENERATED',
+            entityType: 'Certificate',
+            entityId: certificate.id,
+            ipAddress: req.ip,
+        });
+        res.json({ success: true, certificate });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.delete('/recommendations/:id', (0, auth_1.authorize)(client_1.UserRole.ADMIN), async (req, res, next) => {
+    try {
+        const id = String(req.params.id);
+        const rec = await prisma_1.prisma.certificateRecommendation.findUnique({
+            where: { id },
+            include: { certificate: true },
+        });
+        if (!rec)
+            throw new errors_1.AppError('Certificate record not found', 404, 'NOT_FOUND');
+        if (rec.certificate) {
+            const absPath = storageService_1.storageService.resolveAbsolutePath(rec.certificate.pdfPath);
+            if (fs_1.default.existsSync(absPath)) {
+                fs_1.default.unlinkSync(absPath);
+            }
+            await prisma_1.prisma.certificate.delete({ where: { id: rec.certificate.id } });
+        }
+        await prisma_1.prisma.certificateRecommendation.delete({ where: { id } });
+        await (0, audit_1.recordAuditLog)({
+            userId: req.user.id,
+            action: 'CERTIFICATE_DELETED',
+            entityType: 'CertificateRecommendation',
+            entityId: id,
+            ipAddress: req.ip,
+        });
+        res.json({ success: true });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.post('/:id/send', (0, auth_1.authorize)(client_1.UserRole.ADMIN), async (req, res, next) => {
+    try {
+        const id = String(req.params.id);
+        const certificate = await (0, certificateService_1.sendCertificateEmailById)(id);
+        await (0, audit_1.recordAuditLog)({
+            userId: req.user.id,
+            action: 'CERTIFICATE_SENT',
+            entityType: 'Certificate',
+            entityId: id,
+            ipAddress: req.ip,
+        });
+        res.json({ success: true, certificate });
+    }
+    catch (err) {
+        next(err);
+    }
+});
 router.get('/:id/download', (0, auth_1.authorize)(client_1.UserRole.ADMIN), async (req, res, next) => {
     try {
         const id = String(req.params.id);
-        const cert = await prisma_1.prisma.certificate.findUnique({ where: { id } });
+        const cert = await prisma_1.prisma.certificate.findUnique({
+            where: { id },
+            include: {
+                student: {
+                    include: {
+                        registration: true,
+                        course: true,
+                    },
+                },
+            },
+        });
         if (!cert)
             throw new errors_1.AppError('Certificate not found', 404, 'NOT_FOUND');
+        await (0, pdfService_1.generateCertificatePdf)({
+            certificateCode: cert.certificateCode,
+            studentName: cert.student.registration.fullName,
+            courseName: cert.student.course.name,
+            durationDays: cert.student.course.durationDays,
+            startDate: cert.startDate,
+            endDate: cert.endDate,
+        });
         const absPath = storageService_1.storageService.resolveAbsolutePath(cert.pdfPath);
         if (!fs_1.default.existsSync(absPath))
             throw new errors_1.AppError('Certificate PDF not found', 404, 'FILE_NOT_FOUND');

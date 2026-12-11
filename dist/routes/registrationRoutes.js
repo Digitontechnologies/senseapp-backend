@@ -143,7 +143,7 @@ router.patch('/:id/review', (0, auth_1.authorize)(client_1.UserRole.ADMIN), (0, 
         // On Approval, generate & email Offer Letter PDF ONLY if payment is already PAID
         if (status === 'APPROVED' && existing.payment?.status === client_1.PaymentStatus.PAID) {
             const offerCode = offerLetter?.offerCode || (0, idGenerator_1.generateBusinessCode)('OFR');
-            const parsedStartDate = startDate ? new Date(startDate) : null;
+            const parsedStartDate = startDate ? new Date(startDate) : (offerLetter?.startDate || new Date());
             const pdfResult = await (0, pdfService_1.generateOfferLetterPdf)({
                 offerCode,
                 studentName: existing.fullName,

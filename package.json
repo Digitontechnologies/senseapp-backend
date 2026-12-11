@@ -14,7 +14,9 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@napi-rs/canvas": "^1.2.1",
     "@prisma/client": "^6.5.0",
+    "aishe-institutions-list": "^1.0.7",
     "bcryptjs": "^3.0.2",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",

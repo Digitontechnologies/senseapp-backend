@@ -1,5 +1,6 @@
 import PDFDocument from 'pdfkit';
 import fs from 'fs';
+import { createCanvas, GlobalFonts, loadImage } from '@napi-rs/canvas';
 import { storageService } from './storageService';
 import { getSystemBranding } from './emailService';
 
@@ -30,10 +31,8 @@ export async function generateOfferLetterPdf(params: {
     `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
 
   const issueDateStr = fmtSlash(new Date());
-  const startDateObj = params.startDate || null;
-  const endDateObj = startDateObj
-    ? new Date(startDateObj.getTime() + params.durationDays * 24 * 60 * 60 * 1000)
-    : null;
+  const startDateObj = params.startDate || new Date();
+  const endDateObj = new Date(startDateObj.getTime() + params.durationDays * 24 * 60 * 60 * 1000);
 
   const buffer = await new Promise<Buffer>((resolve, reject) => {
     const doc = new PDFDocument({ size: 'A4', margin: 54 });
@@ -74,9 +73,9 @@ export async function generateOfferLetterPdf(params: {
     const labelW = doc.widthOfString('Date: ');
     doc.font(fontRegular);
     const valW = doc.widthOfString(issueDateStr);
-    const dateStartX = doc.page.width - 54 - labelW - valW;
+    const dateStartX = doc.page.width - 54 - labelW - valW - 2;
     doc.font(fontBold).text('Date: ', dateStartX, 144, { lineBreak: false });
-    doc.font(fontRegular).text(issueDateStr, dateStartX + labelW, 144);
+    doc.font(fontRegular).text(issueDateStr, dateStartX + labelW, 144, { lineBreak: false });
 
     // Recipient Name & Address (Bold, matching Word template)
     doc.fillColor('#000000').font(fontBold).fontSize(11).text(params.studentName, 54, 174);
@@ -92,10 +91,7 @@ export async function generateOfferLetterPdf(params: {
     doc.fillColor('#000000').font(fontBold).fontSize(11).text(`Dear ${params.studentName},`, 54, salutationY);
 
     // Opening paragraph
-    const dateClause =
-      startDateObj && endDateObj
-        ? `Your internship will commence on ${fmtSlash(startDateObj)} and will end on ${fmtSlash(endDateObj)}.`
-        : `Your ${params.durationDays}-day ${params.trainingMode.toLowerCase()} internship will commence on the scheduled batch start date.`;
+    const dateClause = `Your ${params.durationDays}-day ${params.trainingMode.toLowerCase()} internship will commence on ${fmtSlash(startDateObj)} and will end on ${fmtSlash(endDateObj)}.`;
 
     const cleanCompany = branding.companyName.replace(/\.+$/, '');
     doc.font(fontRegular).fontSize(11).fillColor('#000000').lineGap(3);
@@ -164,6 +160,104 @@ export async function generateOfferLetterPdf(params: {
   return { relativePath: saved.relativePath, buffer };
 }
 
+interface RichToken {
+  text: string;
+  bold: boolean;
+}
+
+function drawRichParagraph(
+  ctx: ReturnType<ReturnType<typeof createCanvas>['getContext']>,
+  tokens: RichToken[],
+  options: {
+    x: number;
+    y: number;
+    maxWidth: number;
+    lineHeight: number;
+    fontSize: number;
+    fontRegular: string;
+    fontBold: string;
+    firstLineIndent?: number;
+    justify?: boolean;
+  }
+): number {
+  const {
+    x,
+    y,
+    maxWidth,
+    lineHeight,
+    fontSize,
+    fontRegular,
+    fontBold,
+    firstLineIndent = 0,
+    justify = true,
+  } = options;
+
+  // Split tokens into individual words preserving bold flag
+  const words: RichToken[] = [];
+  for (const tok of tokens) {
+    const parts = tok.text.split(/\s+/).filter(Boolean);
+    for (const part of parts) {
+      words.push({ text: part, bold: tok.bold });
+    }
+  }
+
+  const measureWord = (w: RichToken) => {
+    ctx.font = `${w.bold ? 'bold ' : ''}${fontSize}px "${w.bold ? fontBold : fontRegular}"`;
+    return ctx.measureText(w.text).width;
+  };
+
+  ctx.font = `${fontSize}px "${fontRegular}"`;
+  const spaceWidth = ctx.measureText(' ').width;
+
+  const lines: { words: { word: RichToken; width: number }[]; indent: number }[] = [];
+  let currentLine: { word: RichToken; width: number }[] = [];
+  let currentIndent = firstLineIndent;
+  let currentWidth = currentIndent;
+
+  for (const word of words) {
+    const wWidth = measureWord(word);
+    const needed = currentLine.length === 0 ? wWidth : spaceWidth + wWidth;
+    if (currentLine.length > 0 && currentWidth + needed > maxWidth) {
+      lines.push({ words: currentLine, indent: currentIndent });
+      currentLine = [{ word, width: wWidth }];
+      currentIndent = 0;
+      currentWidth = wWidth;
+    } else {
+      currentLine.push({ word, width: wWidth });
+      currentWidth += needed;
+    }
+  }
+  if (currentLine.length > 0) {
+    lines.push({ words: currentLine, indent: currentIndent });
+  }
+
+  let cursorY = y;
+  lines.forEach((line, lineIdx) => {
+    const isLastLine = lineIdx === lines.length - 1;
+    const totalWordsWidth = line.words.reduce((sum, item) => sum + item.width, 0);
+    const gaps = line.words.length - 1;
+    const availableWidth = maxWidth - line.indent;
+
+    let gapWidth = spaceWidth;
+    if (justify && !isLastLine && gaps > 0) {
+      const idealGap = (availableWidth - totalWordsWidth) / gaps;
+      // Cap justification stretch at 2.1x normal space to prevent awkward gaps
+      gapWidth = idealGap <= spaceWidth * 2.1 ? Math.max(spaceWidth, idealGap) : spaceWidth;
+    }
+
+    let cursorX = x + line.indent;
+    for (const item of line.words) {
+      ctx.font = `${item.word.bold ? 'bold ' : ''}${fontSize}px "${item.word.bold ? fontBold : fontRegular}"`;
+      ctx.fillText(item.word.text, cursorX, cursorY);
+      cursorX += item.width + gapWidth;
+    }
+
+    cursorY += lineHeight;
+  });
+
+  return cursorY;
+}
+
 export async function generateCertificatePdf(params: {
   certificateCode: string;
   studentName: string;
@@ -173,89 +267,193 @@ export async function generateCertificatePdf(params: {
   endDate: Date;
 }): Promise<{ relativePath: string; buffer: Buffer }> {
   const branding = await getSystemBranding();
+  const letterheadPath = storageService.resolveAbsolutePath('/storage/uploads/branding/letterhead.jpg');
+  const hasLetterhead = fs.existsSync(letterheadPath);
 
+  const fmtSlash = (d: Date) =>
+    `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+  const issueDateStr = fmtSlash(new Date());
+  const cleanCompany = branding.companyName.replace(/\.+$/, '').toUpperCase();
+  const formattedStudentName = params.studentName
+    .trim()
+    .split(/\s+/)
+    .map((w) => (w.length > 0 ? w.charAt(0).toUpperCase() + w.slice(1) : w))
+    .join(' ');
+
+  // Register Verdana TTF fonts on Canvas for crisp corporate rendering
+  const verdanaPath = 'C:\\Windows\\Fonts\\verdana.ttf';
+  const verdanaBoldPath = 'C:\\Windows\\Fonts\\verdanab.ttf';
+  const hasVerdana = fs.existsSync(verdanaPath) && fs.existsSync(verdanaBoldPath);
+  if (hasVerdana) {
+    if (!GlobalFonts.has('VerdanaCert')) GlobalFonts.registerFromPath(verdanaPath, 'VerdanaCert');
+    if (!GlobalFonts.has('VerdanaCertBold')) GlobalFonts.registerFromPath(verdanaBoldPath, 'VerdanaCertBold');
+  }
+  const fontRegular = hasVerdana ? 'VerdanaCert' : 'sans-serif';
+  const fontBold = hasVerdana ? 'VerdanaCertBold' : 'sans-serif';
+
+  // Render certificate at high-res A4 (200 DPI: 1654 x 2339) as a flat image so text cannot be copied/edited
+  const W = 1654;
+  const H = 2339;
+  const marginX = 150;
+  const contentWidth = W - marginX * 2;
+
+  const canvas = createCanvas(W, H);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, W, H);
+
+  if (hasLetterhead) {
+    const letterheadImg = await loadImage(letterheadPath);
+    ctx.drawImage(letterheadImg, 0, 0, W, H);
+  } else {
+    ctx.fillStyle = '#1e40af';
+    ctx.fillRect(0, 0, W, 240);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `bold 48px "${fontBold}"`;
+    ctx.fillText(cleanCompany, marginX, 115);
+    ctx.font = `24px "${fontRegular}"`;
+    ctx.fillText(`${branding.officialEmail} | ${branding.contactNumber}`, marginX, 170);
+  }
+
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = '#0f172a';
+
+  // Date (Right-aligned on a single line)
+  const dateFontSize = 30;
+  ctx.font = `${dateFontSize}px "${fontRegular}"`;
+  const valW = ctx.measureText(issueDateStr).width;
+  ctx.font = `bold ${dateFontSize}px "${fontBold}"`;
+  const labelW = ctx.measureText('Date: ').width;
+  const dateStartX = W - marginX - labelW - valW;
+  ctx.fillText('Date: ', dateStartX, 328);
+  ctx.font = `${dateFontSize}px "${fontRegular}"`;
+  ctx.fillText(issueDateStr, dateStartX + labelW, 328);
+
+  // Subject (Centered, Bold, Underlined)
+  const subjectText = 'SUB: INTERNSHIP COMPLETION CERTIFICATE';
+  ctx.font = `bold 33px "${fontBold}"`;
+  const subjW = ctx.measureText(subjectText).width;
+  const subjX = (W - subjW) / 2;
+  const subjY = 442;
+  ctx.fillStyle = '#000000';
+  ctx.fillText(subjectText, subjX, subjY);
+  ctx.fillRect(subjX, subjY + 40, subjW, 2.5);
+
+  // Body Paragraph 1 (Justified with capped word-spacing for clean even edges)
+  ctx.fillStyle = '#111827';
+  const afterPara1Y = drawRichParagraph(
+    ctx,
+    [
+      { text: 'This is to certify that', bold: false },
+      { text: formattedStudentName, bold: true },
+      { text: `has successfully completed ${params.courseName} program at`, bold: false },
+      { text: `${cleanCompany},`, bold: true },
+      { text: 'Chennai from', bold: false },
+      { text: formatDate(params.startDate), bold: true },
+      { text: 'to', bold: false },
+      { text: `${formatDate(params.endDate)}.`, bold: true },
+      {
+        text: 'We found them extremely inquisitive and hardworking and also willing to put their best effort and get into the depth of the subject to understand it better.',
+        bold: false,
+      },
+    ],
+    {
+      x: marginX,
+      y: 572,
+      maxWidth: contentWidth,
+      lineHeight: 50,
+      fontSize: 29,
+      fontRegular,
+      fontBold,
+      firstLineIndent: 88,
+      justify: true,
+    }
+  );
+
+  // Body Paragraph 2
+  const afterPara2Y = drawRichParagraph(
+    ctx,
+    [
+      {
+        text: 'Their association with us was very fruitful and we wish them all the best in their future endeavors.',
+        bold: false,
+      },
+    ],
+    {
+      x: marginX,
+      y: afterPara1Y + 28,
+      maxWidth: contentWidth,
+      lineHeight: 50,
+      fontSize: 29,
+      fontRegular,
+      fontBold,
+      firstLineIndent: 0,
+      justify: true,
+    }
+  );
+
+  // Sign-off + Signature Image
+  let sigSectionY = afterPara2Y + 64;
+  ctx.fillStyle = '#111827';
+  ctx.font = `29px "${fontRegular}"`;
+  ctx.fillText('Sincerely,', marginX, sigSectionY);
+
+  sigSectionY += 56;
+  ctx.font = `bold 29px "${fontBold}"`;
+  ctx.fillText(`For ${cleanCompany},`, marginX, sigSectionY);
+
+  const sigAbsPath = branding.signaturePath ? storageService.resolveAbsolutePath(branding.signaturePath) : '';
+  if (sigAbsPath && fs.existsSync(sigAbsPath)) {
+    const sigImg = await loadImage(sigAbsPath);
+    const maxW = 340;
+    const maxH = 135;
+    const scale = Math.min(maxW / sigImg.width, maxH / sigImg.height);
+    const drawW = sigImg.width * scale;
+    const drawH = sigImg.height * scale;
+    ctx.drawImage(sigImg, marginX, sigSectionY + 48, drawW, drawH);
+    sigSectionY += 48 + drawH + 16;
+  } else {
+    sigSectionY += 120;
+  }
+
+  ctx.fillStyle = '#0f172a';
+  ctx.font = `bold 29px "${fontBold}"`;
+  ctx.fillText(branding.authorizedSignatory, marginX, sigSectionY);
+  ctx.font = `bold 27px "${fontBold}"`;
+  ctx.fillText(branding.signatoryTitle, marginX, sigSectionY + 42);
+
+  // Subtle Certificate ID above footer divider
+  ctx.fillStyle = '#64748b';
+  ctx.font = `22px "${fontRegular}"`;
+  const certIdText = `Certificate ID: ${params.certificateCode}`;
+  const certIdW = ctx.measureText(certIdText).width;
+  ctx.fillText(certIdText, W - marginX - certIdW, H - 255);
+
+  const pngBuffer = canvas.toBuffer('image/png');
+
+  // Wrap the flattened image inside an owner-locked PDF (no selectable/editable text)
   const buffer = await new Promise<Buffer>((resolve, reject) => {
-    const doc = new PDFDocument({ size: 'A4', layout: 'landscape', margin: 48 });
+    const ownerPassword = process.env.CERTIFICATE_OWNER_PASSWORD || process.env.JWT_SECRET || 'SenseappCertLock#2026';
+    const doc = new PDFDocument({
+      size: 'A4',
+      margin: 0,
+      ownerPassword,
+      permissions: {
+        printing: 'highResolution',
+        modifying: false,
+        copying: false,
+        annotating: false,
+        fillingForms: false,
+        contentAccessibility: false,
+        documentAssembly: false,
+      },
+    });
     const chunks: Buffer[] = [];
     doc.on('data', (c: Buffer) => chunks.push(c));
     doc.on('end', () => resolve(Buffer.concat(chunks)));
     doc.on('error', reject);
 
-    const w = doc.page.width;
-    const h = doc.page.height;
-
-    // Outer border
-    doc.rect(20, 20, w - 40, h - 40).lineWidth(3).strokeColor('#1e40af').stroke();
-    doc.rect(28, 28, w - 56, h - 56).lineWidth(1).strokeColor('#93c5fd').stroke();
-
-    // Company Header
-    const certLogoPath = branding.logoPath ? storageService.resolveAbsolutePath(branding.logoPath) : '';
-    if (certLogoPath && fs.existsSync(certLogoPath)) {
-      doc.image(certLogoPath, w / 2 - 80, 44, { fit: [160, 32], align: 'center' });
-      doc.fillColor('#1e40af').font('Helvetica-Bold').fontSize(11).text(branding.companyName.toUpperCase(), 48, 82, {
-        align: 'center',
-        width: w - 96,
-      });
-    } else {
-      doc.fillColor('#1e40af').font('Helvetica-Bold').fontSize(18).text(branding.companyName.toUpperCase(), 48, 56, {
-        align: 'center',
-        width: w - 96,
-      });
-    }
-
-    doc.fillColor('#0f172a').font('Helvetica-Bold').fontSize(30).text('CERTIFICATE OF COMPLETION', 48, 108, {
-      align: 'center',
-      width: w - 96,
-    });
-
-    doc.fillColor('#64748b').font('Helvetica').fontSize(13).text('This is to proudly certify that', 48, 168, {
-      align: 'center',
-      width: w - 96,
-    });
-
-    doc.fillColor('#1e3a8a').font('Helvetica-Bold').fontSize(26).text(params.studentName, 48, 202, {
-      align: 'center',
-      width: w - 96,
-    });
-
-    doc.moveTo(w / 2 - 160, 240).lineTo(w / 2 + 160, 240).lineWidth(1).strokeColor('#cbd5e1').stroke();
-
-    doc.fillColor('#334155').font('Helvetica').fontSize(13).text(
-      `has successfully completed the ${params.durationDays}-day online internship program in`,
-      48,
-      264,
-      { align: 'center', width: w - 96 }
-    );
-
-    doc.fillColor('#0f172a').font('Helvetica-Bold').fontSize(18).text(params.courseName, 48, 294, {
-      align: 'center',
-      width: w - 96,
-    });
-
-    doc.fillColor('#475569').font('Helvetica').fontSize(12).text(
-      `Conducted from ${formatDate(params.startDate)} to ${formatDate(params.endDate)}.`,
-      48,
-      332,
-      { align: 'center', width: w - 96 }
-    );
-
-    // Footer Metadata & Signature
-    doc.fillColor('#475569').font('Helvetica').fontSize(10).text(`Certificate ID: ${params.certificateCode}`, 72, h - 120);
-    doc.text(`Issued On: ${formatDate(new Date())}`, 72, h - 102);
-
-    const certSigPath = branding.signaturePath ? storageService.resolveAbsolutePath(branding.signaturePath) : '';
-    if (certSigPath && fs.existsSync(certSigPath)) {
-      doc.image(certSigPath, w - 250, h - 166, { fit: [120, 40] });
-    }
-    doc.fillColor('#0f172a').font('Helvetica-Bold').fontSize(12).text(branding.authorizedSignatory, w - 310, h - 122, {
-      width: 238,
-      align: 'center',
-    });
-    doc.fillColor('#64748b').font('Helvetica').fontSize(10).text(branding.signatoryTitle, w - 310, h - 104, {
-      width: 238,
-      align: 'center',
-    });
-
+    doc.image(pngBuffer, 0, 0, { width: doc.page.width, height: doc.page.height });
     doc.end();
   });
 

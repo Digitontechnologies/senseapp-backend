@@ -118,6 +118,8 @@ router.post('/', (0, auth_1.authorize)(client_1.UserRole.ADMIN), (0, validate_1.
 });
 const updateTrainerSchema = zod_1.z.object({
     name: zod_1.z.string().min(2).optional(),
+    email: zod_1.z.string().email().optional(),
+    password: zod_1.z.string().min(8).optional(),
     phone: zod_1.z.string().min(10).optional(),
     specialization: zod_1.z.string().optional(),
     bio: zod_1.z.string().optional(),
@@ -130,17 +132,35 @@ router.put('/:id', (0, auth_1.authorize)(client_1.UserRole.ADMIN), (0, validate_
         const existing = await prisma_1.prisma.trainer.findUnique({ where: { id } });
         if (!existing)
             throw new errors_1.AppError('Trainer not found', 404, 'NOT_FOUND');
+        const { password, email, ...trainerFields } = req.body;
+        const normalizedEmail = email ? email.toLowerCase().trim() : undefined;
+        if (normalizedEmail && normalizedEmail !== existing.email.toLowerCase()) {
+            const emailOwner = await prisma_1.prisma.user.findUnique({ where: { email: normalizedEmail } });
+            if (emailOwner && emailOwner.id !== existing.userId) {
+                throw new errors_1.AppError('A user with this email already exists', 409, 'DUPLICATE_EMAIL');
+            }
+        }
+        const passwordHash = password ? await bcryptjs_1.default.hash(password, 12) : undefined;
         const trainer = await prisma_1.prisma.$transaction(async (tx) => {
             const t = await tx.trainer.update({
                 where: { id },
-                data: req.body,
+                data: {
+                    ...trainerFields,
+                    ...(normalizedEmail ? { email: normalizedEmail } : {}),
+                },
             });
-            if (typeof req.body.isActive === 'boolean' || req.body.name || req.body.phone) {
+            if (typeof req.body.isActive === 'boolean' ||
+                req.body.name ||
+                req.body.phone ||
+                normalizedEmail ||
+                passwordHash) {
                 await tx.user.update({
                     where: { id: existing.userId },
                     data: {
                         ...(req.body.name ? { name: req.body.name } : {}),
                         ...(req.body.phone ? { phone: req.body.phone } : {}),
+                        ...(normalizedEmail ? { email: normalizedEmail } : {}),
+                        ...(passwordHash ? { passwordHash } : {}),
                         ...(typeof req.body.isActive === 'boolean' ? { isActive: req.body.isActive } : {}),
                     },
                 });

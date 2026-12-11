@@ -56,13 +56,14 @@ router.post('/:id/regenerate', async (req, res, next) => {
         const id = String(req.params.id);
         const offer = await prisma_1.prisma.offerLetter.findUnique({
             where: { id },
-            include: { registration: { include: { course: true, payment: true } } },
+            include: { registration: { include: { course: true, payment: true, student: true } } },
         });
         if (!offer)
             throw new errors_1.AppError('Offer letter not found', 404, 'NOT_FOUND');
         if (!offer.registration.payment || offer.registration.payment.status !== client_1.PaymentStatus.PAID) {
             throw new errors_1.AppError('Offer letter can only be sent after payment status is PAID.', 400, 'PAYMENT_NOT_PAID');
         }
+        const joiningDate = offer.startDate || offer.registration.student?.confirmationDate || offer.createdAt;
         const pdfResult = await (0, pdfService_1.generateOfferLetterPdf)({
             offerCode: offer.offerCode,
             studentName: offer.registration.fullName,
@@ -70,12 +71,12 @@ router.post('/:id/regenerate', async (req, res, next) => {
             courseName: offer.registration.course.name,
             durationDays: offer.registration.course.durationDays,
             trainingMode: offer.registration.course.trainingMode,
-            startDate: offer.startDate,
+            startDate: joiningDate,
             registrationCode: offer.registration.registrationCode,
         });
         const updated = await prisma_1.prisma.offerLetter.update({
             where: { id },
-            data: { pdfPath: pdfResult.relativePath, generatedById: req.user.id },
+            data: { startDate: joiningDate, pdfPath: pdfResult.relativePath, generatedById: req.user.id },
         });
         res.json({ success: true, offerLetter: updated });
     }

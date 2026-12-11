@@ -9,6 +9,7 @@ import { AppError } from '../utils/errors';
 import { env } from '../config/env';
 import { generateBusinessCode, generateSecureToken } from '../utils/idGenerator';
 import { getSystemBranding, renderEmailLayout, sendEmailWithLog } from '../services/emailService';
+import { searchColleges } from '../services/collegeSearchService';
 
 const router = Router();
 
@@ -17,10 +18,11 @@ const publicLeadSchema = z.object({
   phone: z.string().min(10).max(20),
   email: z.string().email(),
   collegeName: z.string().min(2).max(200),
-  degree: z.string().min(1).max(100),
-  department: z.string().min(1).max(100),
-  yearOfStudy: z.string().min(1).max(50),
+  degree: z.string().max(100).optional().default('-'),
+  department: z.string().max(100).optional().default('-'),
+  yearOfStudy: z.string().max(50).optional().default('-'),
   courseId: z.string().min(1),
+  customCourseName: z.string().trim().max(150).optional(),
   source: z.string().optional().default('Instagram'),
   utmSource: z.string().optional(),
   utmMedium: z.string().optional(),
@@ -59,18 +61,51 @@ router.get('/landing', async (_req, res, next) => {
   }
 });
 
+router.get('/colleges', (req, res) => {
+  const q = typeof req.query.q === 'string' ? req.query.q : '';
+  const limitRaw = typeof req.query.limit === 'string' ? Number(req.query.limit) : 20;
+  const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(limitRaw, 1), 30) : 20;
+  const colleges = searchColleges(q, limit);
+  res.json({ success: true, colleges });
+});
+
 router.post('/leads', validateBody(publicLeadSchema), async (req, res, next) => {
   try {
     const data = req.body;
     const normalizedEmail = data.email.toLowerCase().trim();
     const normalizedPhone = data.phone.trim();
 
-    const course = await prisma.course.findFirst({
-      where: { id: data.courseId, isActive: true },
-    });
+    const isCustomCourse = data.courseId === 'OTHERS';
+    const customCourseName = data.customCourseName?.trim() || '';
+
+    if (isCustomCourse && customCourseName.length < 2) {
+      throw new AppError('Please enter your preferred course name', 400, 'CUSTOM_COURSE_REQUIRED');
+    }
+
+    const course = isCustomCourse
+      ? await prisma.course.upsert({
+          where: { code: 'CUSTOM-OTHER' },
+          update: {},
+          create: {
+            code: 'CUSTOM-OTHER',
+            name: 'Other / Custom Course',
+            slug: 'other-custom-course',
+            description: 'Custom course enquiry submitted via Others option.',
+            highlights: ['Custom Internship Track'],
+            durationDays: 30,
+            trainingMode: 'Online',
+            platform: 'Google Meet',
+            currentFee: 4999,
+            isActive: false,
+          },
+        })
+      : await prisma.course.findFirst({
+          where: { id: data.courseId, isActive: true },
+        });
     if (!course) {
       throw new AppError('Selected internship course is not available', 400, 'INVALID_COURSE');
     }
+    const displayCourseName = isCustomCourse ? `${customCourseName} (Others)` : course.name;
 
     const settings = await prisma.systemSetting.findUnique({ where: { id: 'default' } });
     const windowDays = settings?.duplicateLeadWindowDays ?? 30;
@@ -132,7 +167,7 @@ router.post('/leads', validateBody(publicLeadSchema), async (req, res, next) => 
             {
               actionType: 'LEAD_CREATED',
               newStatus: LeadStatus.NEW,
-              note: `Enquiry submitted via ${data.utmSource || data.source || 'Instagram'} landing page`,
+              note: `Enquiry submitted via ${data.utmSource || data.source || 'Instagram'} landing page${isCustomCourse ? ` (Custom Course: ${customCourseName})` : ''}`,
             },
             {
               actionType: 'REGISTRATION_LINK_SENT',
@@ -167,7 +202,7 @@ router.post('/leads', validateBody(publicLeadSchema), async (req, res, next) => 
               <tr><td style="padding:6px 0;color:#64748b;">Phone:</td><td>${lead.phone}</td></tr>
               <tr><td style="padding:6px 0;color:#64748b;">Email:</td><td>${lead.email}</td></tr>
               <tr><td style="padding:6px 0;color:#64748b;">College:</td><td>${lead.collegeName} (${lead.degree} - ${lead.department}, ${lead.yearOfStudy})</td></tr>
-              <tr><td style="padding:6px 0;color:#64748b;">Course:</td><td style="font-weight:600;">${course.name}</td></tr>
+              <tr><td style="padding:6px 0;color:#64748b;">Course:</td><td style="font-weight:600;">${displayCourseName}</td></tr>
               <tr><td style="padding:6px 0;color:#64748b;">Source / Campaign:</td><td>${lead.source} ${lead.utmCampaign ? `/ ${lead.utmCampaign}` : ''}</td></tr>
             </table>
           `,
@@ -175,7 +210,7 @@ router.post('/leads', validateBody(publicLeadSchema), async (req, res, next) => 
       }),
       sendEmailWithLog({
         to: lead.email,
-        subject: `Complete Your Registration — ${course.name} (${lead.leadCode})`,
+        subject: `Complete Your Registration — ${displayCourseName} (${lead.leadCode})`,
         templateName: 'lead_enquiry_confirmation_student',
         referenceType: 'Lead',
         referenceId: lead.id,
@@ -185,10 +220,10 @@ router.post('/leads', validateBody(publicLeadSchema), async (req, res, next) => 
           title: 'Thank You! Complete Your Internship Registration',
           bodyHtml: `
             <p>Dear <strong>${lead.studentName}</strong>,</p>
-            <p>Thank you for submitting your enquiry for <strong>${course.name}</strong> at <strong>${branding.companyName}</strong>.</p>
+            <p>Thank you for submitting your enquiry for <strong>${displayCourseName}</strong> at <strong>${branding.companyName}</strong>.</p>
             <table style="width:100%;border-collapse:collapse;margin:16px 0;background:#f8fafc;border-radius:8px;padding:12px;">
               <tr><td style="padding:6px 12px;color:#64748b;">Enquiry Reference:</td><td style="padding:6px 12px;font-weight:600;">${lead.leadCode}</td></tr>
-              <tr><td style="padding:6px 12px;color:#64748b;">Program:</td><td style="padding:6px 12px;font-weight:600;">${course.name}</td></tr>
+              <tr><td style="padding:6px 12px;color:#64748b;">Program:</td><td style="padding:6px 12px;font-weight:600;">${displayCourseName}</td></tr>
               <tr><td style="padding:6px 12px;color:#64748b;">Duration &amp; Mode:</td><td style="padding:6px 12px;">${course.durationDays} Days • ${course.trainingMode} (${course.platform})</td></tr>
               <tr><td style="padding:6px 12px;color:#64748b;">Program Fee:</td><td style="padding:6px 12px;font-weight:600;">₹${course.currentFee.toLocaleString('en-IN')}</td></tr>
             </table>
@@ -210,7 +245,7 @@ router.post('/leads', validateBody(publicLeadSchema), async (req, res, next) => 
       lead: {
         leadCode: lead.leadCode,
         studentName: lead.studentName,
-        courseName: course.name,
+        courseName: displayCourseName,
         createdAt: lead.createdAt,
       },
     });
@@ -254,9 +289,9 @@ router.get('/registration/:token', async (req, res, next) => {
         phone: lead.phone,
         email: lead.email,
         collegeName: lead.collegeName,
-        degree: lead.degree,
-        department: lead.department,
-        yearOfStudy: lead.yearOfStudy,
+        degree: lead.degree === '-' ? '' : lead.degree,
+        department: lead.department === '-' ? '' : lead.department,
+        yearOfStudy: lead.yearOfStudy === '-' ? '' : lead.yearOfStudy,
         courseId: lead.courseId,
       },
     });

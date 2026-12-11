@@ -5,6 +5,7 @@ import {
   PaymentStatus,
   RecommendationStatus,
   RegistrationStatus,
+  TrainingStatus,
   UserRole,
 } from '@prisma/client';
 import { prisma } from '../config/prisma';
@@ -27,6 +28,7 @@ router.get('/admin', authorize(UserRole.ADMIN), async (_req, res, next) => {
       paidPayments,
       activeBatches,
       totalTrainers,
+      totalCompletedStudents,
       certificatesIssued,
       courses,
       leadsForCharts,
@@ -60,6 +62,7 @@ router.get('/admin', authorize(UserRole.ADMIN), async (_req, res, next) => {
       }),
       prisma.batch.count({ where: { status: BatchStatus.ACTIVE } }),
       prisma.trainer.count({ where: { isActive: true } }),
+      prisma.student.count({ where: { trainingStatus: TrainingStatus.COMPLETED } }),
       prisma.certificate.count(),
       prisma.course.findMany({
         select: { id: true, name: true, _count: { select: { leads: { where: { deletedAt: null } } } } },
@@ -165,6 +168,7 @@ router.get('/admin', authorize(UserRole.ADMIN), async (_req, res, next) => {
         totalRevenue,
         activeBatches,
         totalTrainers,
+        totalCompletedStudents,
         certificatesIssued,
       },
       charts: {

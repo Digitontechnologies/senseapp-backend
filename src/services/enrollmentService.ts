@@ -69,6 +69,7 @@ export async function confirmSeatAndSendOfferLetter(registrationId: string, acto
 
   let offerLetter = reg.offerLetter;
   const offerCode = offerLetter?.offerCode || generateBusinessCode('OFR');
+  const joiningDate = offerLetter?.startDate || student.confirmationDate || new Date();
 
   const pdfResult = await generateOfferLetterPdf({
     offerCode,
@@ -77,7 +78,7 @@ export async function confirmSeatAndSendOfferLetter(registrationId: string, acto
     courseName: reg.course.name,
     durationDays: reg.course.durationDays,
     trainingMode: reg.course.trainingMode,
-    startDate: offerLetter?.startDate || null,
+    startDate: joiningDate,
     registrationCode: reg.registrationCode,
   });
 
@@ -86,11 +87,13 @@ export async function confirmSeatAndSendOfferLetter(registrationId: string, acto
     create: {
       offerCode,
       registrationId: reg.id,
+      startDate: joiningDate,
       pdfPath: pdfResult.relativePath,
       generatedById: resolvedActorId,
       emailStatus: EmailDeliveryStatus.PENDING,
     },
     update: {
+      startDate: joiningDate,
       pdfPath: pdfResult.relativePath,
       ...(actorUserId ? { generatedById: actorUserId } : {}),
     },

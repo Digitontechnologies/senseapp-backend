@@ -66,6 +66,7 @@ async function confirmSeatAndSendOfferLetter(registrationId, actorUserId) {
     });
     let offerLetter = reg.offerLetter;
     const offerCode = offerLetter?.offerCode || (0, idGenerator_1.generateBusinessCode)('OFR');
+    const joiningDate = offerLetter?.startDate || student.confirmationDate || new Date();
     const pdfResult = await (0, pdfService_1.generateOfferLetterPdf)({
         offerCode,
         studentName: reg.fullName,
@@ -73,7 +74,7 @@ async function confirmSeatAndSendOfferLetter(registrationId, actorUserId) {
         courseName: reg.course.name,
         durationDays: reg.course.durationDays,
         trainingMode: reg.course.trainingMode,
-        startDate: offerLetter?.startDate || null,
+        startDate: joiningDate,
         registrationCode: reg.registrationCode,
     });
     offerLetter = await prisma_1.prisma.offerLetter.upsert({
@@ -81,11 +82,13 @@ async function confirmSeatAndSendOfferLetter(registrationId, actorUserId) {
         create: {
             offerCode,
             registrationId: reg.id,
+            startDate: joiningDate,
             pdfPath: pdfResult.relativePath,
             generatedById: resolvedActorId,
             emailStatus: client_1.EmailDeliveryStatus.PENDING,
         },
         update: {
+            startDate: joiningDate,
             pdfPath: pdfResult.relativePath,
             ...(actorUserId ? { generatedById: actorUserId } : {}),
         },
